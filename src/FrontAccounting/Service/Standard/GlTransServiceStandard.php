@@ -4,38 +4,25 @@ declare(strict_types=1);
 
 namespace FrontAccounting\Service\Standard;
 
-use FrontAccounting\Repository\GlTransRepository;
 use FrontAccounting\Service\Contracts\GlTransService;
+use ksfraser\FrontAccounting\NativeResponder\Native\FaGlTransNative;
+use ksfraser\FrontAccounting\NativeResponder\Response\ErrorResult;
 
 /**
  * @since 2026-07-10
- * Standard (DTO/Repository) implementation of GlTransService.
+ * Standard implementation of GlTransService routing GL writes through the
+ * ksf_FA_NativeResponder wrapper (CREATE_GL_TRANS → add_gl_trans()).
  *
- * Inserts gl_trans rows directly via GlTransRepository instead of
- * delegating to FA core's \add_gl_trans() / \add_gl_trans_customer().
+ * Previously this inserted gl_trans rows directly via GlTransRepository
+ * (raw SQL against an FA core table). Per the architecture rule that FA data
+ * manipulation goes through FA functions, all GL writes now route through
+ * NativeResponder.
  *
- * ┌──────────────────────────────────────────────────────────────┐
- * │                   GlTransServiceStandard                      │
- * │  - glTransRepo: GlTransRepository                             │
- * ├──────────────────────────────────────────────────────────────┤
- * │  + addGlTrans(...): float                                     │
- * │  + addGlTransCustomer(...): float                             │
- * ├──────────────────────────────────────────────────────────────┤
- * │  1. Compute next counter via MAX(counter) + 1 per type+typeNo │
- * │  2. INSERT into gl_trans table via repository                 │
- * │  3. Return $amount (same contract as FA core)                 │
- * └──────────────────────────────────────────────────────────────┘
+ * @package FrontAccounting\Service\Standard
+ * @since 1.0.0
  */
 final class GlTransServiceStandard implements GlTransService
 {
-    /** @var GlTransRepository */
-    private $glTransRepo;
-
-    public function __construct(GlTransRepository $glTransRepo)
-    {
-        $this->glTransRepo = $glTransRepo;
-    }
-
     public function addGlTrans(
         int $type,
         int $typeNo,
@@ -49,27 +36,25 @@ final class GlTransServiceStandard implements GlTransService
         string $personType = '',
         int $personId = 0
     ): float {
-        $counter = $this->glTransRepo->getNextCounter($type, $typeNo);
-
-        $data = [
-            'counter' => $counter,
+        $wrapper = new FaGlTransNative();
+        $result = $wrapper->dispatch('CREATE_GL_TRANS', [
             'type' => $type,
-            'type_no' => $typeNo,
-            'tran_date' => $tranDate,
+            'trans_id' => $typeNo,
+            'date_' => $tranDate,
             'account' => $account,
+            'dimension' => (int)$dimensionId,
+            'dimension2' => (int)$dimension2Id,
             'memo_' => $memo,
             'amount' => $amount,
-            'dimension_id' => (int)$dimensionId,
-            'dimension2_id' => (int)$dimension2Id,
-        ];
-
-        if ($personId !== 0) {
-            $data['person_type_id'] = (int)$personType;
-            $data['person_id'] = $personId;
+            'currency' => $personCurrency,
+            'person_type_id' => ($personType !== '' ? (int)$personType : null),
+            'person_id' => $personId,
+            'err_msg' => '',
+            'rate' => 0,
+        ]);
+        if ($result instanceof ErrorResult) {
+            throw new \RuntimeException($result->message());
         }
-
-        $this->glTransRepo->insert($data);
-
         return $amount;
     }
 
@@ -84,11 +69,12 @@ final class GlTransServiceStandard implements GlTransService
         int $customerId,
         string $errorMsg = ''
     ): float {
-        return $this->addGlTrans(
+        // No NativeResponder wrapper exists for add_gl_trans_customer();
+        // retained as a direct FA core call pending a wrapper.
+        return \add_gl_trans_customer(
             $type, $typeNo, $tranDate, $account,
-            $dimensionId, $dimension2Id, '',
-            $amount, null,
-            PT_CUSTOMER, $customerId
+            $dimensionId, $dimension2Id, $amount,
+            $customerId, $errorMsg
         );
     }
 }

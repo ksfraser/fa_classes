@@ -8,43 +8,25 @@ use FrontAccounting\DTO\CustomerBranch;
 use FrontAccounting\DTO\DebtorMaster;
 use FrontAccounting\Repository\CustomerBranchRepository;
 use FrontAccounting\Repository\DebtorMasterRepository;
+use ksfraser\FrontAccounting\NativeResponder\Native\FaCustomerBranchNative;
+use ksfraser\FrontAccounting\NativeResponder\Native\FaCustomerNative;
+use ksfraser\FrontAccounting\NativeResponder\Response\ErrorResult;
 
 /**
  * @since 2026-07-09
  * Service for creating, updating, and retrieving FA customers.
  *
  * Orchestrates the multi-step customer creation workflow:
- * 1. Create debtors_master record (FA core add_customer)
- * 2. Create default branch (FA core add_branch)
+ * 1. Create debtors_master record (via NativeResponder CREATE_CUSTOMER → add_customer)
+ * 2. Create default branch (via NativeResponder CREATE_BRANCH → add_branch)
  * 3. Create CRM person (CrmPersonService::createPerson)
  * 4. Create CRM contacts linking branch and customer to person
  *
- * ┌────────────────────────────────────────────────────┐
- * │                   CustomerService                  │
- * │  - customerRepo: DebtorMasterRepository            │
- * │  - branchRepo:   CustomerBranchRepository          │
- * │  - personSvc:    CrmPersonService                  │
- * │  - contactSvc:   CrmContactService                 │
- * ├────────────────────────────────────────────────────┤
- * │  + createCustomer(): int                           │
- * │  + updateCustomer(): void                          │
- * │  + findById($id): ?DebtorMaster                    │
- * │  + findByRef($ref): ?DebtorMaster                  │
- * │  + findBranch($customerId): ?CustomerBranch        │
- * ├────────────────────────────────────────────────────┤
- * │ Creates a new FA customer with all associated       │
- * │ records (debtor master, branch, CRM person,         │
- * │ CRM contacts) in a single transaction. Uses         │
- * │ FA core runtime functions for writes and our        │
- * │ DTO/Repository layer for reads.                     │
- * └────────────────────────────────────────────────────┘
+ * All FA core data writes go through ksf_FA_NativeResponder wrappers; reads
+ * use our DTO/Repository layer.
  *
- * Runtime dependencies (FA core functions available in module context):
- *   add_customer()   – sales/includes/db/customers_db.inc
- *   add_branch()     – sales/includes/db/branches_db.inc
- *   update_customer() – sales/includes/db/customers_db.inc
- *   get_customer()   – sales/includes/db/customers_db.inc
- *   db_insert_id()   – includes/db/connect_db.inc
+ * @package FrontAccounting\Service
+ * @since 2026-07-09
  */
 class CustomerService
 {
@@ -73,10 +55,10 @@ class CustomerService
      * Create a new FA customer with default branch and CRM records.
      *
      * Performs the full customer creation sequence inside a DB transaction:
-     *   1. add_customer()          – insert debtors_master row
-     *   2. add_branch()            – insert default branch
-     *   3. CrmPersonService::createPerson() – insert crm_persons row
-     *   4. CrmContactService::createContact() × 2 – link person to branch + customer
+     *   1. CREATE_CUSTOMER → add_customer()          – insert debtors_master row
+     *   2. CREATE_BRANCH   → add_branch()            – insert default branch
+     *   3. CrmPersonService::createPerson()          – insert crm_persons row
+     *   4. CrmContactService::createContact() × 2    – link person to branch + customer
      *
      * @param  string      $name          Customer full name (required)
      * @param  string      $custRef       Customer short reference (required)
@@ -163,7 +145,8 @@ class CustomerService
     /**
      * Update an existing FA customer record.
      *
-     * Calls FA core update_customer() and updates the active/inactive status.
+     * Calls FA core update_customer() via NativeResponder UPDATE_CUSTOMER,
+     * then updates the active/inactive status.
      *
      * @param  int     $customerId    Debtor master ID
      * @param  string  $name          Full name
@@ -265,49 +248,87 @@ class CustomerService
         return $branches[0] ?? null;
     }
 
-    // ──── FA core function wrappers (overridable in tests) ────
+    // ──── FA core function wrappers via NativeResponder ────
 
     /**
-     * Wrap add_customer() FA core function.
-     * @codeCoverageIgnore
+     * Wrap CREATE_CUSTOMER → add_customer() via NativeResponder.
+     *
+     * @return int The new debtor_no.
+     * @throws \RuntimeException On wrapper error.
      */
     protected function callFaAddCustomer(
         string $name, string $custRef, string $address, string $taxId,
         string $currCode, int $dimensionId, int $dimension2Id,
         int $creditStatus, int $paymentTerms, float $discount,
         float $pymtDiscount, float $creditLimit, int $salesType, string $notes
-    ): void {
-        \add_customer(
-            $name, $custRef, $address, $taxId, $currCode,
-            $dimensionId, $dimension2Id, $creditStatus, $paymentTerms,
-            $discount, $pymtDiscount, $creditLimit, $salesType, $notes
-        );
+    ): int {
+        $wrapper = new FaCustomerNative();
+        $result = $wrapper->dispatch('CREATE_CUSTOMER', [
+            'CustName' => $name,
+            'cust_ref' => $custRef,
+            'address' => $address,
+            'tax_id' => $taxId,
+            'curr_code' => $currCode,
+            'dimension_id' => $dimensionId,
+            'dimension2_id' => $dimension2Id,
+            'credit_status' => (string)$creditStatus,
+            'payment_terms' => $paymentTerms,
+            'discount' => $discount,
+            'pymt_discount' => $pymtDiscount,
+            'credit_limit' => $creditLimit,
+            'sales_type' => $salesType,
+            'notes' => $notes,
+        ]);
+        if ($result instanceof ErrorResult) {
+            throw new \RuntimeException($result->message());
+        }
+        return (int)$result->row();
     }
 
     /**
-     * Wrap add_branch() FA core function.
-     * @codeCoverageIgnore
+     * Wrap CREATE_BRANCH → add_branch() via NativeResponder.
+     *
+     * @return int The new branch_id.
+     * @throws \RuntimeException On wrapper error.
      */
     protected function callFaAddBranch(
         int $debtorNo, string $brName, string $branchRef, string $brAddress,
         int $salesman, int $area, int $taxGroupId, string $defaultLocation,
         string $defaultShipVia, string $notes
-    ): void {
+    ): int {
         $salesDiscountAct = \get_company_pref('default_sales_discount_act');
         $receivablesAct = \get_company_pref('debtors_act');
         $promptPaymentAct = \get_company_pref('default_prompt_payment_act');
 
-        \add_branch(
-            $debtorNo, $brName, $branchRef, $brAddress,
-            $salesman, $area, $taxGroupId, '',
-            $salesDiscountAct, $receivablesAct, $promptPaymentAct,
-            $defaultLocation, $brAddress, 0, 0, $defaultShipVia, $notes
-        );
+        $wrapper = new FaCustomerBranchNative();
+        $result = $wrapper->dispatch('CREATE_BRANCH', [
+            'customer_id' => $debtorNo,
+            'br_name' => $brName,
+            'br_ref' => $branchRef,
+            'br_address' => $brAddress,
+            'salesman' => $salesman,
+            'area' => $area,
+            'tax_group_id' => $taxGroupId,
+            'sales_account' => $salesDiscountAct,
+            'sales_discount_account' => $receivablesAct,
+            'receivables_account' => $promptPaymentAct,
+            'default_location' => $defaultLocation,
+            'br_post_address' => $brAddress,
+            'group_no' => 0,
+            'default_ship_via' => (int)$defaultShipVia,
+            'notes' => $notes,
+            'bank_account' => 0,
+        ]);
+        if ($result instanceof ErrorResult) {
+            throw new \RuntimeException($result->message());
+        }
+        return (int)$result->row();
     }
 
     /**
-     * Wrap update_customer() FA core function.
-     * @codeCoverageIgnore
+     * Wrap UPDATE_CUSTOMER → update_customer() via NativeResponder.
+     *
+     * @throws \RuntimeException On wrapper error.
      */
     protected function callFaUpdateCustomer(
         int $customerId, string $name, string $custRef, string $address,
@@ -315,24 +336,35 @@ class CustomerService
         int $creditStatus, int $paymentTerms, float $discount,
         float $pymtDiscount, float $creditLimit, int $salesType, string $notes
     ): void {
-        \update_customer(
-            $customerId, $name, $custRef, $address, $taxId, $currCode,
-            $dimensionId, $dimension2Id, $creditStatus, $paymentTerms,
-            $discount, $pymtDiscount, $creditLimit, $salesType, $notes
-        );
-    }
-
-    /**
-     * Wrap db_insert_id() FA core function.
-     * @codeCoverageIgnore
-     */
-    protected function callFaDbInsertId(): int
-    {
-        return (int)\db_insert_id();
+        $wrapper = new FaCustomerNative();
+        $result = $wrapper->dispatch('UPDATE_CUSTOMER', [
+            'customer_id' => $customerId,
+            'CustName' => $name,
+            'cust_ref' => $custRef,
+            'address' => $address,
+            'tax_id' => $taxId,
+            'curr_code' => $currCode,
+            'dimension_id' => $dimensionId,
+            'dimension2_id' => $dimension2Id,
+            'credit_status' => (string)$creditStatus,
+            'payment_terms' => $paymentTerms,
+            'discount' => $discount,
+            'pymt_discount' => $pymtDiscount,
+            'credit_limit' => $creditLimit,
+            'sales_type' => $salesType,
+            'notes' => $notes,
+        ]);
+        if ($result instanceof ErrorResult) {
+            throw new \RuntimeException($result->message());
+        }
     }
 
     /**
      * Wrap update_record_status() FA core function.
+     *
+     * No NativeResponder wrapper exists for update_record_status(); this is a
+     * status flag flip on our own module table pattern applied to an FA table,
+     * retained as a direct call pending a wrapper.
      * @codeCoverageIgnore
      */
     protected function callFaUpdateRecordStatus(int $recordId, int $inactive): void
@@ -358,12 +390,11 @@ class CustomerService
         int $creditStatus, int $paymentTerms, float $discount,
         float $pymtDiscount, float $creditLimit, int $salesType, string $notes
     ): int {
-        $this->callFaAddCustomer(
+        return $this->callFaAddCustomer(
             $name, $custRef, $address, $taxId, $currCode,
             $dimensionId, $dimension2Id, $creditStatus, $paymentTerms,
             $discount, $pymtDiscount, $creditLimit, $salesType, $notes
         );
-        return $this->callFaDbInsertId();
     }
 
     private function insertDefaultBranch(
@@ -371,12 +402,11 @@ class CustomerService
         int $salesman, int $area, int $taxGroupId, string $location,
         int $defaultShipVia, string $notes
     ): int {
-        $this->callFaAddBranch(
+        return $this->callFaAddBranch(
             $debtorNo, $name, $branchRef, $address,
             $salesman, $area, $taxGroupId, $location,
             (string)$defaultShipVia, $notes
         );
-        return $this->callFaDbInsertId();
     }
 
     private function insertCrmPerson(
