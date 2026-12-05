@@ -30,6 +30,22 @@ final class CrmPerson
     private $notes;
     /** @var int */
     private $inactive;
+    /** @var int */
+    private $roleId;
+    /** @var string */
+    private $theme;
+    /** @var string */
+    private $pageSize;
+    /** @var int */
+    private $pricesDec;
+    /** @var int */
+    private $qtyDec;
+    /** @var int */
+    private $ratesDec;
+    /** @var int */
+    private $percentDec;
+    /** @var string */
+    private $startupTab;
 
     public function __construct(
         int $id,
@@ -43,7 +59,15 @@ final class CrmPerson
         ?string $email,
         ?string $lang,
         string $notes,
-        int $inactive
+        int $inactive,
+        int $roleId = 1,
+        string $theme = 'default',
+        string $pageSize = 'A4',
+        int $pricesDec = 2,
+        int $qtyDec = 2,
+        int $ratesDec = 4,
+        int $percentDec = 1,
+        string $startupTab = 'orders'
     ) {
         $this->id = $id;
         $this->ref = $ref;
@@ -57,6 +81,14 @@ final class CrmPerson
         $this->lang = $lang;
         $this->notes = $notes;
         $this->inactive = $inactive;
+        $this->roleId = $roleId;
+        $this->theme = $theme;
+        $this->pageSize = $pageSize;
+        $this->pricesDec = $pricesDec;
+        $this->qtyDec = $qtyDec;
+        $this->ratesDec = $ratesDec;
+        $this->percentDec = $percentDec;
+        $this->startupTab = $startupTab;
     }
 
     public function getId(): int { return $this->id; }
@@ -71,4 +103,12 @@ final class CrmPerson
     public function getLang(): ?string { return $this->lang; }
     public function getNotes(): string { return $this->notes; }
     public function getInactive(): int { return $this->inactive; }
+    public function getRoleId(): int { return $this->roleId; }
+    public function getTheme(): string { return $this->theme; }
+    public function getPageSize(): string { return $this->pageSize; }
+    public function getPricesDec(): int { return $this->pricesDec; }
+    public function getQtyDec(): int { return $this->qtyDec; }
+    public function getRatesDec(): int { return $this->ratesDec; }
+    public function getPercentDec(): int { return $this->percentDec; }
+    public function getStartupTab(): string { return $this->startupTab; }
 }

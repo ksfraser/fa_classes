@@ -2,6 +2,7 @@
   "name": "ksfraser/fa-classes",
   "description": "FrontAccounting-specific table classes and related data access helpers.",
   "type": "library",
+  "version": "0.1.0",
   "require": {
     "php": ">=7.3",
     "ksfraser/ksf-modules-dao": "^0.5.3",
